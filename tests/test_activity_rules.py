@@ -812,7 +812,7 @@ class ReverseTest(RulesBase):
         await self.core.activity_result(self.player, self.gid, "team1")
         record = self.store.find_game(87, False)
         async with self.core.lock:
-            self.core.reverse_locked(record)  # 디스코드 /번복
+            self.core.reverse_locked(record)  # 다른 번복이 먼저 반영됨
         self.assertEqual(self.state()["result"]["winner"], "team2")
 
 

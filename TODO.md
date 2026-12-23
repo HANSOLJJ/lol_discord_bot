@@ -39,12 +39,12 @@
 
 ## 3. `got_champe.py` 나누기
 
-2번이 끝난 뒤에 한다(지울 코드를 먼저 지워야 나눌 양이 줄어든다). 2번 뒤 1,352줄이다(2번 전 1,885줄).
+2번이 끝난 뒤에 한다(지울 코드를 먼저 지워야 나눌 양이 줄어든다). 2번 뒤 1,352줄이었고, 2026-12-23에 쓰지 않던 `/승리`·`/번복`을 지워 1,092줄이다(2번 전 1,885줄).
 
 - [ ] 2번 뒤 남은 구성을 다시 보고 나눌 단위를 정한다. 지금 보이는 후보는 다음과 같다
   - 설정·전적·챔피언 데이터 로드 (`load_config`, `load_wins`, `fetch_champion_data` 등)
   - 팀짜기 채널 현황판과 "픽 화면 열기" (`build_activity_board`, `send_activity_board`, `ActivityLaunchView` 등)
-  - 슬래시 커맨드별 묶음: `/게임시작`, `/승리`(`VictoryView`), `/누적결과`, `/시즌시작`(`SeasonConfirmView`), `/챔피언리셋`, `/번복`(`ReverseConfirmView`). py-cord의 Cog로 나누는 방법을 검토한다
+  - 슬래시 커맨드별 묶음: `/게임시작`, `/누적결과`, `/시즌시작`(`SeasonConfirmView`), `/챔피언리셋`. py-cord의 Cog로 나누는 방법을 검토한다
   - `got_champe.py`에는 봇 생성, `on_ready`, 실행부(`main`)만 남긴다
 - [ ] 모듈 전역 상태(게임 진행·메시지 목록 등)를 어디에 둘지 먼저 정한다. 나누기의 가장 큰 걸림돌이다
 - [ ] pm2 실행 명령(`uv run python -u got_champe.py`)은 그대로 두는 방향으로 한다

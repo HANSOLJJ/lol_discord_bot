@@ -115,5 +115,5 @@ pm2 restart lol-web
 ## 7. 데이터 영속성 및 오프사이트 백업
 
 - **로컬 원본**: 경기 결과와 누적 전적의 마스터 데이터는 맥미니 로컬 파일인 `data/history_data.json` 및 `data/wins.json`에 저장됩니다 (git 추적 제외).
-- **GitHub 오프사이트 백업**: 봇이 매 경기(`/승리` 확정 시)마다 GitHub API를 통해 `HANSOLJJ/lol_arena` 저장소로 `history_data.json`을 자동 커밋하여 원격 백업을 유지합니다 (`ARENA_GH_TOKEN`, `ARENA_GH_REPO`). 백업이 실패하더라도 로컬 봇 동작에는 영향을 주지 않으며 다음 판 저장 시 자동으로 만회됩니다.
+- **GitHub 오프사이트 백업**: 봇이 매 경기(승리 팀 입력 시)마다 GitHub API를 통해 `HANSOLJJ/lol_arena` 저장소로 `history_data.json`을 자동 커밋하여 원격 백업을 유지합니다 (`ARENA_GH_TOKEN`, `ARENA_GH_REPO`). 백업이 실패하더라도 로컬 봇 동작에는 영향을 주지 않으며 다음 판 저장 시 자동으로 만회됩니다.
 

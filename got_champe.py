@@ -13,12 +13,10 @@ import requests
 import os
 import logging
 import asyncio
-import functools
 import shutil
 import time
 from discord.ui import View, button
-from discord import Interaction, Embed, SelectOption
-from discord.ui import Select
+from discord import Interaction, Embed
 from discord.http import Route
 from dotenv import load_dotenv
 import json
@@ -27,7 +25,6 @@ import paths
 from game_recorder import (
     get_current_season,
     start_new_season,
-    find_game,
 )
 from game_core import (
     GameCore,
@@ -79,7 +76,6 @@ game = GameCore(dev_mode=DEV_MODE, save_wins=lambda data: save_wins(data))
 champion_messages = {}  # {channel_id: message} - 채널별 현황판 메시지
 champion_views = {}  # {channel_id: view} - 채널별 현황판 View("픽 화면 열기" 버튼)
 current_game_channels = []  # 현재 게임에 사용 중인 채널 리스트
-victory_messages = []  # [(message, view)] - 띄워둔 승리 드롭다운(처리 후 비활성화용)
 embed_update_pending = False  # 아직 화면에 못 민 변경이 있는지
 embed_update_task = None  # 화면 갱신을 밀고 있는 태스크
 channel_update_latest = {}  # {channel_id: (message, selection_status, description)} - 채널별 아직 못 보낸 최신 갱신
@@ -393,47 +389,6 @@ async def flush_embed_updates():
 
 # === 상호작용 공통 가드 ===
 ##
-# @brief 버튼·셀렉트 콜백의 공통 처리(낡은 게임 차단 → 필요 시 ACK → 예외 보고).
-# @details 클릭의 "운송"만 책임진다. 상태 보호(pick_lock)는 각 콜백이 자기 임계 구역에만
-#          직접 건다 — 디스코드 통신까지 락에 넣으면 연타 시 클릭들이 API 왕복만큼
-#          줄줄이 밀리기 때문이다.
-# @param defer True면 응답 전에 ACK해 3초 제한을 푼다. 파일 I/O처럼 느린 작업이 있는
-#              콜백에만 쓴다. 응답이 한 번 더 왕복하므로 체감 반응이 느려져서, 메모리
-#              작업만 하는 콜백(픽 버튼 등)에는 쓰지 않는다.
-#              defer=True인 본문은 interaction.followup을, False인 본문은
-#              interaction.response를 써야 한다.
-def interaction_guard(defer=False):
-    def decorator(func):
-        @functools.wraps(func)
-        async def wrapper(self, interaction: Interaction, *args, **kwargs):
-            if getattr(self, "game_id", game.current_game_id) != game.current_game_id:
-                await interaction.response.send_message(
-                    "⚠️ 이전 게임의 버튼입니다!", ephemeral=True
-                )
-                return
-
-            if defer:
-                await interaction.response.defer(invisible=False, ephemeral=True)
-
-            try:
-                await func(self, interaction, *args, **kwargs)
-            except Exception as e:
-                print(f"[ERROR] {func.__qualname__} 처리 실패: {e}")
-                try:
-                    msg = f"❌ 처리 중 오류가 발생했습니다: {e}"
-                    if interaction.response.is_done():
-                        await interaction.followup.send(msg, ephemeral=True)
-                    else:
-                        await interaction.response.send_message(msg, ephemeral=True)
-                except Exception:
-                    pass
-
-        return wrapper
-
-    return decorator
-
-
-##
 # @brief 이전 게임의 챔피언 선택 메시지를 종료 상태로 바꾼다(버튼 비활성화 + 종료 표시).
 # @details 새 게임이 시작되면 이전 메시지의 버튼과 카운트다운은 의미가 없다. 그런데
 #          그냥 두면 이전 판이 아직 진행 중인 것처럼 보인다. 버튼은 제거하지 않고
@@ -457,21 +412,6 @@ async def close_champion_messages(items):
     await asyncio.gather(
         *[close_one(message, view) for message, view in items], return_exceptions=True
     )
-
-
-##
-# @brief 띄워둔 승리 팀 드롭다운을 모두 비활성화한다.
-# @details 승리가 확정된 뒤에도 3채널의 드롭다운이 계속 눌리는 것을 막는다. 메시지가
-#          지워졌거나 편집에 실패해도 무시한다(정합성은 victory_processed가 담당).
-async def disable_victory_views():
-    for message, view in victory_messages:
-        try:
-            view.disable_all_items()
-            view.stop()
-            await message.edit(view=view)
-        except Exception:
-            pass
-    victory_messages.clear()
 
 
 # === activity 모드: 현황판과 픽 화면 열기 ===
@@ -603,13 +543,13 @@ class ActivityEffects:
         request_embed_update()
 
     ##
-    # @brief 액티비티에서 결과를 기록한 뒤 /승리와 같은 결과·오늘의 결과·누적 전적을 보낸다.
+    # @brief 액티비티에서 결과를 기록한 뒤 결과·오늘의 결과·누적 전적을 보낸다.
     # @param outcome game.record_result_locked()의 성공 결과.
     async def result_recorded(self, outcome):
         await announce_result(outcome)
 
     ##
-    # @brief 액티비티에서 번복한 뒤 /번복과 같은 정정 공지를 보낸다.
+    # @brief 액티비티에서 번복한 뒤 정정 공지를 보낸다.
     # @param record 번복 전 판 기록 스냅샷.
     async def result_reversed(self, record):
         print(f"[REVERSE] 액티비티 R{record['round']}: {record['winner']} 번복")
@@ -646,12 +586,10 @@ def online_members(guild):
 
 ##
 # @brief 새 판이 만들어진 직후 이전 판의 디스코드 쪽 흔적을 정리한다.
-# @details 승리 드롭다운을 비활성화하고, 이전 현황판을 종료 표시로 바꾼다. 메시지 정리는 백그라운드로
-#          한다(새 게임 시작을 지연시키지 않는다). 픽 타이머는 game_core가 새 판에서 정리한다.
+# @details 이전 현황판을 종료 표시로 바꾼다. 메시지 정리는 백그라운드로 한다(새 게임 시작을
+#          지연시키지 않는다). 픽 타이머는 game_core가 새 판에서 정리한다.
 # @return 없음.
 async def reset_discord_game():
-    await disable_victory_views()
-
     old_items = [
         (msg, champion_views.get(cid)) for cid, msg in champion_messages.items()
     ]
@@ -733,13 +671,11 @@ async def 게임시작(ctx):
 
 # === 결과 알림 ===
 ##
-# @brief 기록된 승리 결과를 게임 채널에 알린다(/승리 드롭다운과 액티비티 result 공통).
-# @details 시즌 불일치 경고 → (드롭다운이면 누른 사람에게 완료 응답) → 승리 드롭다운 비활성화 → 결과 embed →
-#          오늘의 결과 → 누적 전적 순서로 보낸다. 순서와 문구는 예전 /승리와 같다.
+# @brief 기록된 승리 결과를 게임 채널에 알린다.
+# @details 시즌 불일치 경고 → 결과 embed → 오늘의 결과 → 누적 전적 순서로 보낸다.
 # @param outcome game.record_result_locked()의 성공 결과.
-# @param followup 드롭다운 상호작용의 followup. 액티비티 요청이면 None.
 # @return 없음.
-async def announce_result(outcome, followup=None):
+async def announce_result(outcome):
     if outcome.season_warning:
         # 잘못된 시즌으로 기록하느니 멈추고 알린다 (승수 저장은 이미 끝났다)
         await asyncio.gather(
@@ -758,11 +694,6 @@ async def announce_result(outcome, followup=None):
     embed.add_field(name="TEAM 1", value=format_team("team1"), inline=True)
     embed.add_field(name="TEAM 2", value=format_team("team2"), inline=True)
     embed.add_field(name="승리 팀", value=f"**{outcome.team_key.upper()}**", inline=False)
-    if followup is not None:
-        await followup.send(outcome.message, ephemeral=True)
-
-    # 남아있는 승리 드롭다운 비활성화 (3채널에 동시에 떠 있을 수 있다)
-    await disable_victory_views()
 
     # 모든 게임 채널에 결과 embed 전송
     # @brief 결과 embed을 단일 채널에 전송한다.
@@ -831,86 +762,6 @@ async def announce_result(outcome, followup=None):
         await asyncio.gather(*total_tasks, return_exceptions=True)
 
 
-# === 승리 셀렉트 ===
-##
-# @brief 승리한 팀을 고르는 셀렉트 메뉴.
-# @details 각 팀 멤버가 고른 챔피언을 라벨에 표시하고, 선택 시 전적·판 기록을 갱신한다.
-class VictorySelect(Select):
-
-    ##
-    # @brief 양 팀 옵션(팀명 + 픽한 챔피언 목록)을 만들어 셀렉트를 초기화한다.
-    # @details 생성 시점의 게임 세대를 기억해 이전 판의 드롭다운 조작을 막는다.
-    def __init__(self):
-        # @brief 팀 멤버가 고른 챔피언들을 라벨 문자열로 만든다.
-        def label_with_champs(team_key):
-            members = game.current_teams.get(team_key, [])
-            champ_list = [game.selected_users.get(m.id, "❓") for m in members]
-            champ_text = ", ".join(champ_list)
-            return f"TEAM {team_key[-1]} ({champ_text})"
-
-        options = [
-            SelectOption(label=label_with_champs("team1"), value="team1"),
-            SelectOption(label=label_with_champs("team2"), value="team2"),
-        ]
-        super().__init__(
-            placeholder="승리한 팀을 선택",
-            options=options,
-            min_values=1,
-            max_values=1,
-        )
-        self.game_id = game.current_game_id
-
-    ##
-    # @brief 승리 팀 선택 처리. 전적·wins_data·판 기록을 갱신하고 결과를 방송한다.
-    # @details 검증·저장·기록은 game_core 공통 함수(record_result_locked)가 락 안에서 한다. 검증을 전부
-    #          통과하고 승수 저장까지 성공해야 victory_processed가 선다. 그 전에 세우면 픽 미완료
-    #          상태의 클릭 한 번으로 그 판이 영구 기록불능이 된다.
-    # @param interaction 셀렉트 상호작용 객체.
-    @interaction_guard(defer=True)
-    async def callback(self, interaction: Interaction):
-        async with game.lock:
-            outcome = game.record_result_locked(self.values[0])
-
-        if outcome.code != "ok":
-            # 이미 처리됨·팀 없음·미선택·저장 실패. 저장 실패면 다시 선택해 복구할 수 있다
-            await interaction.followup.send(outcome.message, ephemeral=True)
-            return
-
-        await announce_result(outcome, interaction.followup)
-
-
-##
-# @brief 승리 팀 선택 셀렉트를 담는 View.
-class VictoryView(View):
-
-    ##
-    # @brief View를 초기화하고 VictorySelect를 추가한다.
-    def __init__(self):
-        super().__init__(timeout=None)
-        self.add_item(VictorySelect())
-
-
-##
-# @brief /승리 슬래시 커맨드. 해당 라운드의 승리 팀 선택 View를 띄운다.
-# @details 진행 중인 게임이 없거나 이미 승리 처리된 판이면 드롭다운을 띄우지 않는다.
-# @param ctx 슬래시 커맨드 상호작용 컨텍스트.
-@bot.slash_command(name="승리", description="해당 라운드의 승리 팀을 선택합니다.")
-async def 승리(ctx):
-    if not game.current_teams or game.victory_processed:
-        await ctx.respond(
-            "⚠️ 승리 처리할 게임이 없습니다. 먼저 `/게임시작`을 실행해주세요!",
-            ephemeral=True,
-        )
-        return
-
-    view = VictoryView()
-    await ctx.respond("승리한 팀을 선택", view=view)
-    try:
-        victory_messages.append((await ctx.interaction.original_response(), view))
-    except Exception:
-        pass  # 메시지 확보 실패는 무해 (비활성화만 못 할 뿐 정합성은 플래그가 담당)
-
-
 ##
 # @brief /누적결과 슬래시 커맨드. 전체 누적 전적(승/패/승률)을 출력한다.
 # @param ctx 슬래시 커맨드 상호작용 컨텍스트.
@@ -965,7 +816,7 @@ class SeasonConfirmView(View):
     ##
     # @brief 새 시즌 시작 확정. 승수를 백업·초기화하고 시즌 번호를 올린다.
     # @details 승수 초기화를 먼저, 시즌 번호 갱신을 나중에 한다. 중간에 실패하면 다음
-    #          /승리가 SeasonMismatchError로 시끄럽게 멈춰 운영자가 알아차릴 수 있다
+    #          승리 기록이 SeasonMismatchError로 시끄럽게 멈춰 운영자가 알아차릴 수 있다
     #          (반대 순서면 라운드만 이어지면서 조용히 오염된다).
     # @param button 눌린 버튼 객체.
     # @param interaction 버튼 클릭 상호작용 객체.
@@ -1072,7 +923,7 @@ class SeasonConfirmView(View):
 async def 시즌시작(ctx):
     if game.current_teams:
         await ctx.respond(
-            "⚠️ 진행 중인 게임이 있습니다. `/승리`로 마무리한 뒤 실행해주세요!",
+            "⚠️ 진행 중인 게임이 있습니다. 액티비티에서 승리 팀을 입력한 뒤 실행해주세요!",
             ephemeral=True,
         )
         return
@@ -1120,7 +971,7 @@ def format_recorded_team(game, team_key):
 
 
 ##
-# @brief 번복 정정 공지를 채널에 보낸다(/번복 확인 버튼과 액티비티 reverse 공통).
+# @brief 번복 정정 공지를 채널에 보낸다.
 # @param game_record 번복 전 판 기록 스냅샷(winner가 이전 승자).
 # @param channels 보낼 채널 리스트.
 # @return 없음.
@@ -1142,117 +993,6 @@ async def announce_reverse(game_record, channels):
     )
     await asyncio.gather(
         *[ch.send(embed=embed) for ch in channels], return_exceptions=True
-    )
-
-
-##
-# @brief /번복 확인 UI. 지정 판의 승자를 뒤집고 wins·세션 전적·대시보드를 함께 정정한다.
-# @details 원본은 history 판 기록이다(승리 처리 뒤엔 메모리에 지난 판이 없다). 3:3이라 결과는
-#          둘 중 하나이므로 번복 = 승자 뒤집기. ephemeral + done 래치로 오클릭·연타를 막는다.
-class ReverseConfirmView(View):
-
-    ##
-    # @brief 확인 View를 초기화한다(30초 후 자동 만료).
-    # @param game 미리보기 시점의 판 기록 스냅샷.
-    def __init__(self, game):
-        super().__init__(timeout=30)
-        self.done = False
-        self.game = game
-
-    ##
-    # @brief 번복 확정. history → wins 순으로 바꾸고, wins 저장이 실패하면 history를 원복한다.
-    # @details 락 안은 동기 파일 쓰기만이라(await 없음) 락을 I/O 위로 잡는 문제가 없다.
-    # @param button 눌린 버튼 객체.
-    # @param interaction 버튼 클릭 상호작용 객체.
-    @button(label="✅ 번복", style=discord.ButtonStyle.danger)
-    async def confirm(self, button, interaction: Interaction):
-        if self.done:
-            await interaction.response.send_message(
-                "⚠️ 이미 처리 중입니다.", ephemeral=True
-            )
-            return
-        self.done = True
-
-        self.disable_all_items()
-        await interaction.response.edit_message(content="⏳ 번복 처리 중...", view=self)
-
-        round_num = self.game["round"]
-        old_winner = self.game["winner"]
-        new_winner = "team2" if old_winner == "team1" else "team1"
-
-        try:
-            # 판 기록 → 승수 순서로 바꾸고 실패하면 원복한다 (game_core 공통 함수)
-            async with game.lock:
-                game.reverse_locked(self.game)
-        except Exception as e:
-            print(f"[ERROR] 번복 실패 R{round_num}: {e}")
-            self.stop()
-            await interaction.followup.send(
-                f"❌ 번복에 실패했습니다: {e}", ephemeral=True
-            )
-            return
-
-        self.stop()
-        print(f"[REVERSE] R{round_num}: {old_winner} -> {new_winner}")
-        await interaction.edit_original_response(
-            content=f"✅ ROUND {round_num} 결과 번복 완료: **{new_winner.upper()}** 승리",
-            view=None,
-        )
-
-        # 모든 게임 채널에 정정 공지 (결과 embed과 같은 3채널)
-        channels = get_game_channels(interaction.guild, interaction.channel)
-        await announce_reverse(self.game, channels)
-
-    ##
-    # @brief 취소 버튼. 아무것도 바꾸지 않고 확인 UI를 닫는다.
-    # @param button 눌린 버튼 객체.
-    # @param interaction 버튼 클릭 상호작용 객체.
-    @button(label="취소", style=discord.ButtonStyle.secondary)
-    async def cancel(self, button, interaction: Interaction):
-        self.done = True
-        self.disable_all_items()
-        self.stop()
-        await interaction.response.edit_message(content="↩️ 취소되었습니다.", view=None)
-
-
-##
-# @brief /번복 슬래시 커맨드. 현재 시즌의 판 하나를 골라 승자 뒤집기 확인 UI를 띄운다.
-# @details 현재 시즌만 허용한다. wins.json이 현재 시즌 승수라 지난 시즌은 승수를 못 맞춘다.
-#          진행 중인 게임이 있어도 된다 - 지난 판 기록만 건드리고 현재 판 상태와 무관하다.
-# @param ctx 슬래시 커맨드 상호작용 컨텍스트.
-# @param 라운드 번복할 라운드 번호. 생략하면 현재 시즌의 마지막 판.
-@bot.slash_command(
-    name="번복", description="기록된 승리 결과를 뒤집습니다 (현재 시즌만)."
-)
-async def 번복(
-    ctx,
-    라운드: discord.Option(
-        int, "번복할 라운드 번호 (생략하면 마지막 판)", required=False
-    ) = None,
-):
-    game = find_game(라운드, DEV_MODE)
-    if game is None:
-        season = get_current_season(DEV_MODE)
-        if 라운드 is None:
-            msg = f"⚠️ 시즌 {season}에 기록된 판이 없습니다."
-        else:
-            msg = (
-                f"⚠️ 시즌 {season}에 R{라운드} 기록이 없습니다.\n"
-                f"지난 시즌 판은 승수를 되돌릴 수 없어 번복 대상이 아닙니다."
-            )
-        await ctx.respond(msg, ephemeral=True)
-        return
-
-    old_winner = game["winner"]
-    new_winner = "team2" if old_winner == "team1" else "team1"
-    await ctx.respond(
-        f"🔁 **ROUND {game['round']} 결과 번복**\n\n"
-        f"**TEAM 1**\n{format_recorded_team(game, 'team1')}\n\n"
-        f"**TEAM 2**\n{format_recorded_team(game, 'team2')}\n\n"
-        f"승리 팀: {old_winner.upper()} → **{new_winner.upper()}**\n\n"
-        f"정말 바꿀까요?",
-        view=ReverseConfirmView(game),
-        ephemeral=True,
     )
 
 

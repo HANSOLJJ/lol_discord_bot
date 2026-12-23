@@ -4,7 +4,7 @@
 # @brief 게임 상태와 게임 락을 소유하고, 디스코드 응답과 분리한 공통 게임 함수를 제공한다.
 # @details got_champe.py(디스코드 명령·버튼)와 activity_server.py(액티비티 요청)가 같은 객체, 같은 락,
 #          같은 함수를 쓴다. 디스코드를 import하지 않고 파일 저장 함수와 시계를 주입받으므로 테스트에서
-#          가짜 저장소와 가짜 시계로 검증할 수 있다. 메시지 문구와 저장 순서는 기존 /승리·/번복과 같다.
+#          가짜 저장소와 가짜 시계로 검증할 수 있다.
 import asyncio
 import copy
 import logging
@@ -82,11 +82,9 @@ class NewGame:
 
 ##
 # @brief record_result_locked()의 결과.
-# @details code가 "ok"가 아니면 message가 디스코드에 그대로 보낼 거절 문구다.
 @dataclass
 class RecordOutcome:
     code: str  # "ok" | "already_recorded" | "no_game" | "not_picked" | "record_failed"
-    message: str
     round: Optional[int] = None
     team_key: Optional[str] = None
     teams: dict = field(default_factory=dict)  # {"team1": [member...], "team2": [...]} 기록 시점 사본
@@ -144,7 +142,7 @@ class GameCore:
         self.round_counter = 1
         self.current_teams = {}  # {'team1': [member1, ...], 'team2': [member4, ...]} 승리 기록 뒤 비운다
         self.overall_results = {}  # user_id: {'mention': str, 'results': ["O", "X"]}
-        # 이 세션에서 끝난 라운드 번호(순서대로). overall_results의 results 인덱스와 짝 - /번복용
+        # 이 세션에서 끝난 라운드 번호(순서대로). overall_results의 results 인덱스와 짝 - 번복용
         self.session_rounds = []
         self.wins_data = {}  # user_id: {'name': str, 'wins': int}
         self.pick_order = []  # 픽 순서 (member 객체 리스트)
@@ -490,7 +488,7 @@ class GameCore:
     # === 승리 기록 ===
 
     ##
-    # @brief 승리 팀을 기록한다(/승리 드롭다운과 액티비티 result 공통). 락 안에서 부른다.
+    # @brief 승리 팀을 기록한다. 락 안에서 부른다.
     # @details 검증을 모두 통과한 뒤 승수를 사본에 반영해 저장하고, 저장이 성공해야 메모리와 세션 전적,
     #          라운드, 판 기록을 갱신한다. 저장이 실패하면 아무 상태도 바꾸지 않아 다시 기록할 수 있다.
     #          판 기록 실패(시즌 불일치 등)는 승리 처리에 영향을 주지 않는다.
@@ -498,21 +496,16 @@ class GameCore:
     # @return RecordOutcome.
     def record_result_locked(self, team_key):
         if self.victory_processed:
-            return RecordOutcome("already_recorded", "⚠️ 이미 승리 처리가 완료되었습니다!")
+            return RecordOutcome("already_recorded")
         if not self.current_teams:
-            return RecordOutcome("no_game", "⚠️ 먼저 `/게임시작`으로 팀을 구성해주세요!")
+            return RecordOutcome("no_game")
         # 전원이 챔피언을 골랐는지 확인한다
-        problem = next(
-            (
-                f"❌ {member.mention} 님이 챔피언을 선택하지 않았습니다!"
-                for key in self.current_teams
-                for member in self.current_teams[key]
-                if member.id not in self.selected_users
-            ),
-            None,
-        )
-        if problem is not None:
-            return RecordOutcome("not_picked", problem)
+        if any(
+            member.id not in self.selected_users
+            for team in self.current_teams.values()
+            for member in team
+        ):
+            return RecordOutcome("not_picked")
 
         # 누적 전적(영구)은 사본에 갱신한 뒤 저장에 성공해야 반영한다.
         # 저장이 실패했는데 메모리만 올라가면 다음 판부터 승수가 어긋난다.
@@ -530,9 +523,7 @@ class GameCore:
             self.save_wins(new_wins)
         except Exception as e:
             print(f"[ERROR] 전적 저장 실패: {e}")
-            return RecordOutcome(
-                "record_failed", f"❌ 전적 저장에 실패했습니다. 다시 선택해주세요: {e}"
-            )
+            return RecordOutcome("record_failed")
 
         self.victory_processed = True
         self.wins_data = new_wins
@@ -548,7 +539,7 @@ class GameCore:
         # 라운드 번호 확정. total_rounds와 사이에 await를 두지 않아 두 카운터가 어긋나지 않는다.
         finished_round = self.round_counter
         self.round_counter += 1
-        # 위 results append와 같은 순서 - /번복이 인덱스로 찾는다
+        # 위 results append와 같은 순서 - 번복이 인덱스로 찾는다
         self.session_rounds.append(finished_round)
 
         # history_data에 판 기록 (대시보드용) - 실패해도 승리 처리에는 영향 없음
@@ -585,7 +576,6 @@ class GameCore:
 
         outcome = RecordOutcome(
             "ok",
-            f"✅ **{team_key.upper()}** 승리 기록 완료!",
             round=finished_round,
             team_key=team_key,
             teams={key: list(team) for key, team in self.current_teams.items()},
@@ -605,7 +595,7 @@ class GameCore:
     # === 번복 ===
 
     ##
-    # @brief 판 기록의 승자를 뒤집는다(/번복 확인 버튼과 액티비티 reverse 공통). 락 안에서 부른다.
+    # @brief 판 기록의 승자를 뒤집는다. 락 안에서 부른다.
     # @details 판 기록 → 승수 순서로 바꾸고, 승수 저장이 실패하면 판 기록을 원복한 뒤 예외를 다시 던진다.
     #          세션 "오늘의 결과" O/X도 뒤집는다. 뒤집은 판이 화면에 떠 있는 판이면 result도 고친다.
     # @param game 번복할 판 기록 스냅샷(find_game 결과). winner는 스냅샷 시점의 승자다.
@@ -616,11 +606,11 @@ class GameCore:
         old_winner = game["winner"]
         new_winner = "team2" if old_winner == "team1" else "team1"
 
-        # 미리보기 뒤에 다른 /번복이 먼저 뒤집었을 수 있다 - 스냅샷과 대조한다
+        # 스냅샷을 만든 뒤에 판 기록이 바뀌었을 수 있다 - 지금 기록과 대조한다
         current = self.find_game(round_num, self.dev_mode)
         if current is None or current["winner"] != old_winner:
             raise RuntimeError(
-                f"R{round_num} 기록이 미리보기와 달라져 중단했습니다. 다시 실행해주세요."
+                f"R{round_num} 기록이 그사이 바뀌어 중단했습니다."
             )
 
         # 1) 판 기록 (대시보드 업로드 포함)
@@ -1172,7 +1162,7 @@ class GameCore:
         return "ok", f"{champ['name']} {label} 확정!"
 
     ##
-    # @brief result 요청. 규격 9절 판정 순서대로 확인하고 /승리와 같은 record_result_locked()로 기록한다.
+    # @brief result 요청. 규격 9절 판정 순서대로 확인하고 record_result_locked()로 기록한다.
     # @param user_id 보낸 사람 Discord ID(문자열).
     # @param game_id 요청의 판 ID.
     # @param winner 승리 팀 문자열.
@@ -1200,7 +1190,7 @@ class GameCore:
         return "ok", f"TEAM {winner[-1]} 승리를 기록했습니다."
 
     ##
-    # @brief reverse 요청. 규격 9절 판정 순서대로 확인하고 /번복과 같은 reverse_locked()로 화면의 판을 뒤집는다.
+    # @brief reverse 요청. 규격 9절 판정 순서대로 확인하고 reverse_locked()로 화면의 판을 뒤집는다.
     # @param user_id 보낸 사람 Discord ID(문자열).
     # @param game_id 요청의 판 ID.
     # @param expected_winner 보낸 사람이 본 현재 승리 팀.

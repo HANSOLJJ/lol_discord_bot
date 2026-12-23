@@ -1,8 +1,8 @@
 # 공통 게임 함수(판 만들기·자동 배정·승리 기록·번복)가 예전 봇과 같은 동작을 하는지 확인하는 회귀 테스트
 ##
 # @file test_game_core.py
-# @brief game_core.GameCore의 공통 함수가 예전 got_champe.py(/게임시작, 자동 배정, VictorySelect.callback,
-#        ReverseConfirmView.confirm)와 같은 문구·저장 순서·실패 시 원복을 지키는지 검증한다.
+# @brief game_core.GameCore의 공통 함수(판 만들기, 자동 배정, 승리 기록, 번복)가 예전 봇과 같은 저장 순서와
+#        실패 시 원복을 지키는지 검증한다.
 # @details 파일 저장 함수는 호출을 기록하는 가짜로 주입한다. 실제 파일·디스코드는 쓰지 않는다.
 import random
 import unittest
@@ -238,7 +238,7 @@ class AutoAssignTest(CoreTestCase):
 
 
 class RecordResultTest(CoreTestCase):
-    """예전 VictorySelect.callback과 같은 문구·저장 순서·원복을 확인한다."""
+    """승리 기록의 거절 조건·저장 순서·원복을 확인한다."""
 
     async def asyncSetUp(self):
         self.store = FakeStore()
@@ -252,15 +252,12 @@ class RecordResultTest(CoreTestCase):
     async def test_rejects_without_game(self):
         outcome = self.core.record_result_locked("team1")
         self.assertEqual(outcome.code, "no_game")
-        self.assertEqual(outcome.message, "⚠️ 먼저 `/게임시작`으로 팀을 구성해주세요!")
         self.assertEqual(self.store.calls, [])
 
     async def test_rejects_when_someone_has_not_picked(self):
         self.core.new_game(self.people)
         outcome = self.core.record_result_locked("team1")
-        first = self.core.current_teams["team1"][0]
         self.assertEqual(outcome.code, "not_picked")
-        self.assertEqual(outcome.message, f"❌ {first.mention} 님이 챔피언을 선택하지 않았습니다!")
         self.assertFalse(self.core.victory_processed)
         self.assertEqual(self.store.calls, [])
 
@@ -273,7 +270,6 @@ class RecordResultTest(CoreTestCase):
         outcome = self.core.record_result_locked("team1")
 
         self.assertEqual(outcome.code, "ok")
-        self.assertEqual(outcome.message, "✅ **TEAM1** 승리 기록 완료!")
         self.assertEqual(outcome.round, 87)
         self.assertEqual(outcome.teams, {"team1": team1, "team2": team2})
         self.assertEqual(outcome.selections, selections)
@@ -305,7 +301,6 @@ class RecordResultTest(CoreTestCase):
         self.core.record_result_locked("team2")
         outcome = self.core.record_result_locked("team1")
         self.assertEqual(outcome.code, "already_recorded")
-        self.assertEqual(outcome.message, "⚠️ 이미 승리 처리가 완료되었습니다!")
         self.assertEqual(self.core.round_counter, 88)
 
     async def test_save_failure_changes_nothing_and_can_retry(self):
@@ -314,7 +309,6 @@ class RecordResultTest(CoreTestCase):
         self.store.fail_save = True
         outcome = self.core.record_result_locked("team1")
         self.assertEqual(outcome.code, "record_failed")
-        self.assertEqual(outcome.message, "❌ 전적 저장에 실패했습니다. 다시 선택해주세요: 디스크 가득 참")
         self.assertFalse(self.core.victory_processed)
         self.assertEqual(self.core.wins_data, before)
         self.assertEqual(self.core.round_counter, 87)
@@ -344,7 +338,7 @@ class RecordResultTest(CoreTestCase):
 
 
 class ReverseTest(CoreTestCase):
-    """예전 ReverseConfirmView.confirm과 같은 저장 순서·원복을 확인한다."""
+    """번복의 저장 순서·원복을 확인한다."""
 
     async def asyncSetUp(self):
         self.store = FakeStore()
@@ -391,11 +385,11 @@ class ReverseTest(CoreTestCase):
         self.assertIsNone(self.core.result["corrected"])
 
     async def test_changed_record_is_rejected(self):
-        self.store.set_game_winner(1, "team2", True)  # 미리보기 뒤에 다른 번복이 먼저 뒤집음
+        self.store.set_game_winner(1, "team2", True)  # 스냅샷 뒤에 다른 번복이 먼저 뒤집음
         self.store.calls.clear()
         with self.assertRaises(RuntimeError) as ctx:
             self.core.reverse_locked(self.record)
-        self.assertEqual(str(ctx.exception), "R1 기록이 미리보기와 달라져 중단했습니다. 다시 실행해주세요.")
+        self.assertEqual(str(ctx.exception), "R1 기록이 그사이 바뀌어 중단했습니다.")
         self.assertEqual(self.store.calls, [])
 
     async def test_other_round_does_not_touch_displayed_result(self):
