@@ -17,7 +17,6 @@ export function isDiscordLaunch(search: string = location.search): boolean {
 }
 
 let sdk: DiscordSDK | null = null
-let ready: Promise<void> | null = null
 
 function clientId(): string {
   return import.meta.env.VITE_DISCORD_CLIENT_ID
@@ -28,12 +27,14 @@ export function getGuildId(): string | null {
   return sdk?.guildId ?? null
 }
 
-function readySdk(): { sdk: DiscordSDK; ready: Promise<void> } {
-  if (sdk === null || ready === null) {
-    sdk = new DiscordSDK(clientId())
-    ready = sdk.ready()
-  }
-  return { sdk, ready }
+/**
+ * 인증을 시도할 때마다 SDK를 새로 만든다. Discord는 이미 인증한 연결의 authorize를 4002(Already authenticated)로
+ * 거절하는데, 새로 만들면 handshake부터 다시 해서 인증 상태가 초기화된다.
+ * 두 번째부터는 console 덮어쓰기를 끈다. 이전 SDK가 이미 덮어써서 같은 로그가 Discord로 두 번 간다.
+ */
+function createSdk(): DiscordSDK {
+  sdk = new DiscordSDK(clientId(), { disableConsoleLogOverride: sdk !== null })
+  return sdk
 }
 
 let inflight: Promise<AuthResult> | null = null
@@ -53,8 +54,8 @@ export function authenticate(interactive: boolean): Promise<AuthResult> {
 }
 
 async function runAuthenticate(interactive: boolean): Promise<AuthResult> {
-  const { sdk, ready } = readySdk()
-  await ready
+  const sdk = createSdk()
+  await sdk.ready()
 
   let code: string
   try {

@@ -84,10 +84,12 @@ Discord Embedded App SDK의 `commands.authorize`로 받은 code를 access token�
 
 | 종료 코드 | 의미 | 클라이언트 동작 |
 |---|---|---|
-| 4401 | 세션 없음·만료, 또는 서버 재시작으로 세션 소실 | 토큰 교환부터 다시 한다 |
+| 4401 | 세션 없음·만료, 또는 서버 재시작으로 세션 소실 | SDK를 새로 만들어 handshake부터 다시 인증한다 |
 | 4400 | 규격 위반 메시지가 연속 3회 | 재접속하지 않고 새로고침 안내를 표시한다 |
 | 4408 | 서버가 5초 안에 송신하지 못한 느린 연결 | 재접속한다 |
 | 1001 | 서버 종료 | 재접속한다 |
+
+- 재인증 때 SDK를 새로 만드는 이유: 디스코드는 이미 `authenticate`를 마친 연결의 `authorize`를 `4002 Already authenticated`로 거절한다. handshake를 다시 하면 인증 상태가 초기화돼 `authorize`가 통과한다(2026-12-23 DEV 실측). 페이지 스스로 `location.reload()`하는 방법은 쓰지 않는다. `document.referrer`가 자기 주소로 바뀌어 SDK의 handshake가 디스코드에 도달하지 않는다.
 
 ### 요청 ID
 
