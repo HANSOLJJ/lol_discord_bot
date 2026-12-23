@@ -4,7 +4,7 @@ import { describe, it } from 'node:test'
 import { fakeEnv, type FakeSocket } from '../test/fakes.ts'
 import { hello, state } from '../test/fixtures.ts'
 import { RESYNC_INTERVAL_MS } from './clock.ts'
-import { buildSocketUrl, Connection } from './connection.ts'
+import { buildSocketUrl, Connection, WATCH_INTERVAL_MS } from './connection.ts'
 
 type Env = ReturnType<typeof fakeEnv>
 
@@ -148,7 +148,7 @@ describe('Connection 연결 상태', () => {
     const { env } = setup()
     const s1 = env.last()
     handshake(env, s1)
-    assert.deepEqual(env.timers.delays(), [RESYNC_INTERVAL_MS])
+    assert.deepEqual(env.timers.delays(), [WATCH_INTERVAL_MS, RESYNC_INTERVAL_MS])
 
     env.clock.now += RESYNC_INTERVAL_MS
     env.timers.fire(RESYNC_INTERVAL_MS)
@@ -159,7 +159,7 @@ describe('Connection 연결 상태', () => {
     env.clock.now += RESYNC_INTERVAL_MS
     env.timers.fire(RESYNC_INTERVAL_MS)
     assert.equal(s1.sentOf('ping').length, 10)
-    assert.deepEqual(env.timers.delays(), [])
+    assert.deepEqual(env.timers.delays(), [WATCH_INTERVAL_MS])
 
     env.visibility.set(true)
     assert.equal(s1.sentOf('sync').length, 1)
@@ -223,6 +223,69 @@ describe('Connection 종료 코드와 재접속', () => {
     assert.equal(conn.getSnapshot().status, 'update_required')
     assert.deepEqual(env.timers.delays(), [])
     assert.equal(env.sockets.length, 1)
+  })
+})
+
+describe('Connection 연결 감시', () => {
+  it('확인용 ping 뒤 다음 확인까지 메시지가 없으면 끊긴 것으로 보고 같은 세션으로 재접속한다', async () => {
+    const { env, conn } = setup()
+    const s1 = env.last()
+    handshake(env, s1)
+    const pings = s1.sentOf('ping').length
+
+    env.timers.fire(WATCH_INTERVAL_MS)
+    assert.equal(s1.sentOf('ping').length, pings + 1)
+    assert.equal(conn.getSnapshot().status, 'connected')
+
+    const pending = conn.pick('g-1', 't-1', 'Ahri')
+    env.timers.fire(WATCH_INTERVAL_MS)
+    assert.equal(conn.getSnapshot().status, 'disconnected')
+    assert.equal(s1.closedWith, 1000)
+    await assert.rejects(pending)
+
+    env.timers.fire(500)
+    const s2 = env.last()
+    assert.notEqual(s1, s2)
+    assert.equal(s2.url, 'ws://test/pick-api/ws?session=sess')
+    handshake(env, s2)
+    assert.equal(conn.getSnapshot().status, 'connected')
+  })
+
+  it('그 사이 아무 메시지나 받으면 연결을 유지하고, 확인용 ping은 시계 측정에 쓰지 않는다', () => {
+    const { env, conn } = setup()
+    const s1 = env.last()
+    handshake(env, s1)
+    const { anchor, rtt } = conn.getSnapshot()
+
+    env.timers.fire(WATCH_INTERVAL_MS)
+    answerPings(env, s1, [900])
+    env.timers.fire(WATCH_INTERVAL_MS)
+    s1.receive(state({ state_version: 1 }))
+    env.timers.fire(WATCH_INTERVAL_MS)
+
+    assert.equal(conn.getSnapshot().status, 'connected')
+    assert.equal(env.sockets.length, 1)
+    assert.equal(conn.getSnapshot().anchor, anchor)
+    assert.equal(conn.getSnapshot().rtt, rtt)
+  })
+
+  it('소켓이 열리지 않은 채 멈춰도 두 번째 확인에서 다시 연결한다', () => {
+    const { env, conn } = setup()
+    env.timers.fire(WATCH_INTERVAL_MS)
+    assert.equal(conn.getSnapshot().status, 'connecting')
+    env.timers.fire(WATCH_INTERVAL_MS)
+    assert.equal(conn.getSnapshot().status, 'disconnected')
+    env.timers.fire(500)
+    assert.equal(env.sockets.length, 2)
+  })
+
+  it('배경에서도 감시한다', () => {
+    const { env, conn } = setup()
+    handshake(env, env.last())
+    env.visibility.set(false)
+    env.timers.fire(WATCH_INTERVAL_MS)
+    env.timers.fire(WATCH_INTERVAL_MS)
+    assert.equal(conn.getSnapshot().status, 'disconnected')
   })
 })
 

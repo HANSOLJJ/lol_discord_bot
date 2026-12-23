@@ -24,8 +24,12 @@ import {
 
 export const RECONNECT_DELAYS_MS = [500, 1000, 2000, 5000] as const
 
+/** 서버 응답 확인 주기. 확인용 ping을 보낸 뒤 다음 확인까지 아무 메시지도 없으면 끊긴 것으로 본다(5~10초). */
+export const WATCH_INTERVAL_MS = 5_000
+
 export const CLOSE_REAUTH = 4401
 export const CLOSE_PROTOCOL_VIOLATION = 4400
+const CLOSE_ABNORMAL = 1006
 
 export type ConnectionStatus =
   | 'idle'
@@ -114,6 +118,9 @@ export class Connection {
   #reconnectAttempt = 0
   #reconnectTimer: unknown = null
   #resyncTimer: unknown = null
+  #watchTimer: unknown = null
+  // 확인용 ping을 보낸 뒤 아직 아무 메시지도 받지 못했는가
+  #awaitingReply = false
   #stopVisibility: () => void
 
   // 서버 프로세스와 상태
@@ -305,6 +312,8 @@ export class Connection {
     socket.onclose = (ev) => {
       if (socket === this.#socket) this.#onClose(ev.code)
     }
+    this.#awaitingReply = false
+    this.#scheduleWatch()
   }
 
   /** 현재 소켓을 떼어 내고 연결별 대기 상태를 정리한다. */
@@ -313,6 +322,7 @@ export class Connection {
     this.#socket = null
     this.#open = false
     this.#clearTimer('resync')
+    this.#clearTimer('watch')
     this.#pendingPings.clear()
     this.#batch = null
     for (const pending of this.#pendingRequests.values()) pending.reject(new Error('연결이 끊겼습니다.'))
@@ -344,7 +354,26 @@ export class Connection {
     }, delay)
   }
 
+  #scheduleWatch(): void {
+    this.#watchTimer = this.#opts.timers.setTimeout(() => {
+      this.#watchTimer = null
+      this.#onWatchTick()
+    }, WATCH_INTERVAL_MS)
+  }
+
+  /**
+   * 소켓이 닫히지 않은 채 멈추면 close 이벤트가 오지 않으므로 직접 확인한다. 배경에서도 확인한다.
+   * 이 ping은 #pendingPings에 넣지 않아 시계 측정에 쓰이지 않는다.
+   */
+  #onWatchTick(): void {
+    if (this.#awaitingReply) return this.#onClose(CLOSE_ABNORMAL)
+    this.#awaitingReply = true
+    this.#send({ t: 'ping', id: this.#nextId('w'), c: this.#opts.now() })
+    this.#scheduleWatch()
+  }
+
   #onMessage(data: unknown): void {
+    this.#awaitingReply = false
     const msg = decodeServerMessage(data)
     if (msg === null) return
     switch (msg.t) {
@@ -469,11 +498,13 @@ export class Connection {
     return `${prefix}-${this.#seq}`
   }
 
-  #clearTimer(which: 'reconnect' | 'resync'): void {
-    const handle = which === 'reconnect' ? this.#reconnectTimer : this.#resyncTimer
+  #clearTimer(which: 'reconnect' | 'resync' | 'watch'): void {
+    const handle =
+      which === 'reconnect' ? this.#reconnectTimer : which === 'resync' ? this.#resyncTimer : this.#watchTimer
     if (handle !== null) this.#opts.timers.clearTimeout(handle)
     if (which === 'reconnect') this.#reconnectTimer = null
-    else this.#resyncTimer = null
+    else if (which === 'resync') this.#resyncTimer = null
+    else this.#watchTimer = null
   }
 
   #refreshStatus(): void {
