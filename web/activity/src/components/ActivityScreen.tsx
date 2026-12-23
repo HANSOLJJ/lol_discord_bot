@@ -35,6 +35,7 @@ export function ActivityScreen({ previewPhase }: Props) {
           <button type="button" className={styles.btnPrimary} onClick={login}>
             Discord로 로그인
           </button>
+          <div className={styles.errorDetail}>오류: {auth.detail}</div>
         </div>
       </main>
     )

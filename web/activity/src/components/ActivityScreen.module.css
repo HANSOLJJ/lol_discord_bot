@@ -82,6 +82,11 @@
   color: #8b93a7;
 }
 
+.errorDetail {
+  font-size: 12px;
+  color: #8b93a7;
+}
+
 .btnPrimary {
   height: 44px;
   padding: 0 24px;

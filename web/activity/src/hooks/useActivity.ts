@@ -1,7 +1,7 @@
 // Discord 인증과 액티비티 서버 연결을 한 번만 만들고 React 상태로 구독하는 훅
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { browserConnectionOptions, Connection, type ConnectionSnapshot } from '../lib/connection.ts'
-import { authenticate, getGuildId, LoginRequiredError } from '../lib/discord.ts'
+import { authenticate, getGuildId, getLoginErrorDetail, LoginRequiredError } from '../lib/discord.ts'
 import { getPreviewState } from '../lib/preview.ts'
 import { getReplyMessage, type DiscordUser, type ReplyMessage, type StateMessage, type Team } from '../lib/protocol.ts'
 import { getPresenceAlerts } from '../lib/view-logic.ts'
@@ -10,7 +10,7 @@ import { USER } from '../test/fixtures.ts'
 /** 로그인 진행 상태. login_required면 ActivityScreen이 "Discord로 로그인" 버튼을 보인다. */
 export type AuthState =
   | { kind: 'pending' }
-  | { kind: 'login_required'; message: string }
+  | { kind: 'login_required'; message: string; detail: string }
   | { kind: 'ok'; user: DiscordUser }
 
 /** 화면이 쓰는 값과 요청 함수 묶음. 요청 함수는 서버의 reply를 돌려주고, 실패하면 토스트도 띄운다. */
@@ -89,7 +89,7 @@ export function useActivity(previewPhase?: string | null): Activity {
       (err: unknown) => {
         if (connRef.current !== conn) return
         const message = err instanceof LoginRequiredError ? err.message : '로그인에 실패했습니다.'
-        setAuth({ kind: 'login_required', message })
+        setAuth({ kind: 'login_required', message, detail: getLoginErrorDetail(err) })
       },
     )
   }, [isPreview])

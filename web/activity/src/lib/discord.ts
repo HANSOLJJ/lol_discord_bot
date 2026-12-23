@@ -8,8 +8,16 @@ export interface AuthResult {
   user: DiscordUser
 }
 
-/** 사용자가 로그인 버튼을 눌러 다시 시도해야 하는 실패 */
+/** 사용자가 로그인 버튼을 눌러 다시 시도해야 하는 실패. 원래 오류는 cause에 남긴다. */
 export class LoginRequiredError extends Error {}
+
+/** 로그인 실패의 실제 원인. SDK는 Error가 아니라 { code, message } 객체로 거절한다. */
+export function getLoginErrorDetail(err: unknown): string {
+  const cause = err instanceof LoginRequiredError ? err.cause : err
+  if (typeof cause !== 'object' || cause === null) return String(cause)
+  const { code, message } = cause as { code?: unknown; message?: unknown }
+  return [code, message].filter((v) => v !== undefined && v !== '').join(' ')
+}
 
 /** frame_id는 Discord 안에서 열렸는지 화면을 나누는 용도로만 쓴다. 인증 근거가 아니다. */
 export function isDiscordLaunch(search: string = location.search): boolean {
@@ -67,8 +75,8 @@ async function runAuthenticate(interactive: boolean): Promise<AuthResult> {
       ...(interactive ? {} : { prompt: 'none' as const }),
     })
     code = result.code
-  } catch {
-    throw new LoginRequiredError('Discord 로그인이 필요합니다.')
+  } catch (cause) {
+    throw new LoginRequiredError('Discord 로그인이 필요합니다.', { cause })
   }
 
   let res: Response
@@ -78,19 +86,20 @@ async function runAuthenticate(interactive: boolean): Promise<AuthResult> {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code }),
     })
-  } catch {
-    throw new LoginRequiredError('서버에 연결하지 못했습니다.')
+  } catch (cause) {
+    throw new LoginRequiredError('서버에 연결하지 못했습니다.', { cause })
   }
   const body: unknown = await res.json().catch(() => null)
   const token = res.ok ? parseTokenResponse(body) : null
   if (token === null) {
-    throw new LoginRequiredError(res.status === 429 ? '요청이 많습니다. 잠시 뒤 다시 시도하세요.' : '로그인에 실패했습니다.')
+    const message = res.status === 429 ? '요청이 많습니다. 잠시 뒤 다시 시도하세요.' : '로그인에 실패했습니다.'
+    throw new LoginRequiredError(message, { cause: `HTTP ${res.status}` })
   }
 
   try {
     await sdk.commands.authenticate({ access_token: token.access_token })
-  } catch {
-    throw new LoginRequiredError('Discord 인증에 실패했습니다.')
+  } catch (cause) {
+    throw new LoginRequiredError('Discord 인증에 실패했습니다.', { cause })
   }
   return { session: token.session, sessionExpiresMs: token.session_expires_ms, user: token.user }
 }
